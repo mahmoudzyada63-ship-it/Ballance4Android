@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Ballance</string>
+    <string name="controls_title">Ballance Touch Controls</string>
+    <string name="import_assets_title">Ballance Game Assets Required</string>
+    <string name="import_assets_desc">Ballance requires the original PC game data files to run (base.cmo, Database.tdb, 3D Entities, etc.).\n\nPlease select the folder containing your legal copy of Ballance, or choose a .zip archive.</string>
+    <string name="btn_select_folder">Select Game Folder</string>
+    <string name="btn_select_zip">Select .ZIP Archive</string>
+    <string name="importing_assets">Importing Ballance Assets…</string>
+    <string name="assets_imported_success">Assets imported successfully! Starting game…</string>
+    <string name="assets_missing_critical">Error: The selected location does not contain required files (base.cmo or Database.tdb).</string>
+    <string name="settings">Settings</string>
+    <string name="diagnostics">Diagnostics</string>
+    <string name="reset_controls">Reset Controls</string>
+    <string name="save_controls">Save</string>
+</resources>

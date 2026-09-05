@@ -1,0 +1,112 @@
+diff --git a/src/CKRasterizer/CKBgfxRasterizer/CKBgfxRasterizerContext.cpp b/src/CKRasterizer/CKBgfxRasterizer/CKBgfxRasterizerContext.cpp
+index 9cd94dc..cb54268 100644
+--- a/src/CKRasterizer/CKBgfxRasterizer/CKBgfxRasterizerContext.cpp
++++ b/src/CKRasterizer/CKBgfxRasterizer/CKBgfxRasterizerContext.cpp
+@@ -431,0 +432,3 @@ static bool CKBgfxFillSDLPlatformData(WIN_HANDLE Window, bgfx::PlatformData &pla
++#elif defined(__ANDROID__)
++    platformData.nwh = CKBgfxSdlPointerProperty(props, SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER);
++    return platformData.nwh != NULL;
+@@ -2407,0 +2411 @@ CKERROR CKBgfxRasterizerContext::Resize(int PosX, int PosY,
++    const CKDWORD supportedResizeFlags = VX_RESIZE_NOMOVE | VX_RESIZE_NOSIZE;
+@@ -2409 +2413 @@ CKERROR CKBgfxRasterizerContext::Resize(int PosX, int PosY,
+-        Flags != 0)
++        (Flags & ~supportedResizeFlags) != 0)
+diff --git a/src/CKFFRenderPacketReplay.cpp b/src/CKFFRenderPacketReplay.cpp
+index fa59491..6898a7d 100644
+--- a/src/CKFFRenderPacketReplay.cpp
++++ b/src/CKFFRenderPacketReplay.cpp
+@@ -96 +96,7 @@ void CKFFBindRenderPacketSharedState(CKFFRenderPacketReplayContext *context,
+-        if (context->TextureBinder->InitializeProgramSamplers(encoder, program))
++        CKFFTextureBindingSet textureBindings;
++        CKFFInitTextureBindingSet(&textureBindings);
++        textureBindings.ActiveTextureCount = packet.ActiveTextureCount;
++        for (CKDWORD i = 0; i < packet.ActiveTextureCount; ++i)
++            textureBindings.Bindings[i] = packet.Textures[i];
++        if (context->TextureBinder->InitializeProgramSamplers(
++                encoder, program, &textureBindings))
+diff --git a/src/CKFFTextureBinder.cpp b/src/CKFFTextureBinder.cpp
+index be78a93..56ca41d 100644
+--- a/src/CKFFTextureBinder.cpp
++++ b/src/CKFFTextureBinder.cpp
+@@ -115 +115,2 @@ CKBOOL CKFFTextureBinder::InitializeProgramSamplers(
+-    CKRasterizerEncoder *encoder, CKDWORD program)
++    CKRasterizerEncoder *encoder, CKDWORD program,
++    const CKFFTextureBindingSet *set)
+@@ -131,0 +133,12 @@ CKBOOL CKFFTextureBinder::InitializeProgramSamplers(
++        CKBOOL boundByDraw = FALSE;
++        if (set) {
++            for (CKDWORD stage = 0; stage < set->ActiveTextureCount; ++stage) {
++                const CKFFRenderPacketTextureBinding &drawBinding = set->Bindings[stage];
++                if (drawBinding.Texture != 0 && drawBinding.Uniform == binding.Uniform) {
++                    boundByDraw = TRUE;
++                    break;
++                }
++            }
++        }
++        if (boundByDraw)
++            continue;
+@@ -149 +162 @@ void CKFFTextureBinder::Bind(CKRasterizerEncoder *encoder, CKDWORD program,
+-    InitializeProgramSamplers(encoder, program);
++    InitializeProgramSamplers(encoder, program, set);
+diff --git a/src/CKFFTextureBinder.h b/src/CKFFTextureBinder.h
+index a801e17..dac0e40 100644
+--- a/src/CKFFTextureBinder.h
++++ b/src/CKFFTextureBinder.h
+@@ -29 +29,2 @@ public:
+-                                     CKDWORD program);
++                                     CKDWORD program,
++                                     const CKFFTextureBindingSet *set = NULL);
+diff --git a/src/CKRenderContext.cpp b/src/CKRenderContext.cpp
+index e431a83..6384415 100644
+--- a/src/CKRenderContext.cpp
++++ b/src/CKRenderContext.cpp
+@@ -1102 +1102,4 @@ CKERROR RCKRenderContext::Render(CK_RENDER_FLAGS Flags) {
+-        if (err != CK_OK)
++        if (err != CK_OK) {
++#if defined(__ANDROID__)
++            m_Context->OutputToConsole("Android Render stage failed: Clear", TRUE);
++#endif
+@@ -1103,0 +1107 @@ CKERROR RCKRenderContext::Render(CK_RENDER_FLAGS Flags) {
++        }
+@@ -1108 +1112,4 @@ CKERROR RCKRenderContext::Render(CK_RENDER_FLAGS Flags) {
+-        if (err != CK_OK)
++        if (err != CK_OK) {
++#if defined(__ANDROID__)
++            m_Context->OutputToConsole("Android Render stage failed: DrawScene", TRUE);
++#endif
+@@ -1109,0 +1117 @@ CKERROR RCKRenderContext::Render(CK_RENDER_FLAGS Flags) {
++        }
+@@ -1127 +1135,4 @@ CKERROR RCKRenderContext::Render(CK_RENDER_FLAGS Flags) {
+-    if (err != CK_OK)
++    if (err != CK_OK) {
++#if defined(__ANDROID__)
++        m_Context->OutputToConsole("Android Render stage failed: EndFrame", TRUE);
++#endif
+@@ -1128,0 +1140 @@ CKERROR RCKRenderContext::Render(CK_RENDER_FLAGS Flags) {
++    }
+diff --git a/src/CKRasterizer/CKBgfxRasterizer/CKBgfxCallback.cpp b/src/CKRasterizer/CKBgfxRasterizer/CKBgfxCallback.cpp
+index 1c49082..84f94e1 100644
+--- a/src/CKRasterizer/CKBgfxRasterizer/CKBgfxCallback.cpp
++++ b/src/CKRasterizer/CKBgfxRasterizer/CKBgfxCallback.cpp
+@@ -9,0 +10,4 @@
++#if defined(__ANDROID__)
++extern "C" void BallanceAndroidLogBgfxFatal(const char *message);
++#endif
++
+@@ -104,0 +109,6 @@ void CKBgfxCallback::fatal(const char *filePath, uint16_t line, bgfx::Fatal::Enu
++#if defined(__ANDROID__)
++    char message[1024];
++    snprintf(message, sizeof(message), "Android bgfx fatal: code=%d at %s:%u: %s",
++             (int)code, filePath ? filePath : "?", (unsigned)line, str ? str : "");
++    BallanceAndroidLogBgfxFatal(message);
++#endif
+diff --git a/src/CKRasterizer/CKBgfxRasterizer/CKBgfxInternal.cpp b/src/CKRasterizer/CKBgfxRasterizer/CKBgfxInternal.cpp
+index 4d01068..a4a977e 100644
+--- a/src/CKRasterizer/CKBgfxRasterizer/CKBgfxInternal.cpp
++++ b/src/CKRasterizer/CKBgfxRasterizer/CKBgfxInternal.cpp
+@@ -322,0 +323,3 @@ bool CKBgfxParseRequestedRenderer(bgfx::RendererType::Enum &Renderer)
++#if defined(__ANDROID__)
++        Renderer = bgfx::RendererType::OpenGLES;
++#else
+@@ -323,0 +327 @@ bool CKBgfxParseRequestedRenderer(bgfx::RendererType::Enum &Renderer)
++#endif

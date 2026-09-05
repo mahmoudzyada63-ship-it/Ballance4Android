@@ -1,0 +1,48 @@
+# ==============================================================================
+# Ballance4Android .gitignore
+# ==============================================================================
+
+# Android Build Outputs & Intermediate Files
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+bin/
+gen/
+out/
+build/
+.gradle/
+local.properties
+.idea/
+*.iml
+.cxx/
+native-build/
+
+# Original Game Assets (PROPRIETARY - NEVER COMMIT)
+# Users must provide their own legally owned assets via the app importer.
+*.nmo
+*.NMO
+*.cmo
+*.tdb
+*.TDB
+assets/Ballance/
+**/assets/Ballance/**
+3D Entities/
+Textures/
+Sounds/
+Text/
+base.cmo
+Database.tdb
+
+# External Submodule checkouts & CMake Build Trees (when cloned locally)
+native/Ballanced/
+native/SDL/
+build-*/
+
+# OS & Editor generated files
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.vscode/

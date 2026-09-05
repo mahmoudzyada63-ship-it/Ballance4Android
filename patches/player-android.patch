@@ -1,0 +1,162 @@
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 1778a06..7285a07 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -115 +115,6 @@ endif ()
+-add_executable(${PLAYER_NAME} ${PLAYER_HEADERS} ${PLAYER_SOURCES})
++if (ANDROID)
++    add_library(${PLAYER_NAME} SHARED ${PLAYER_HEADERS} ${PLAYER_SOURCES})
++    set_target_properties(${PLAYER_NAME} PROPERTIES OUTPUT_NAME main)
++else ()
++    add_executable(${PLAYER_NAME} ${PLAYER_HEADERS} ${PLAYER_SOURCES})
++endif ()
+@@ -118,3 +123,5 @@ target_compile_features(${PLAYER_NAME} PRIVATE cxx_std_17)
+-set_target_properties(${PLAYER_NAME} PROPERTIES
+-        OUTPUT_NAME ${PLAYER_NAME}
+-)
++if (NOT ANDROID)
++    set_target_properties(${PLAYER_NAME} PROPERTIES
++            OUTPUT_NAME ${PLAYER_NAME}
++    )
++endif ()
+@@ -141 +148,3 @@ target_link_libraries(${PLAYER_NAME} PRIVATE SDL3::SDL3)
+-target_compile_definitions(${PLAYER_NAME} PRIVATE SDL_MAIN_HANDLED)
++if (NOT ANDROID)
++    target_compile_definitions(${PLAYER_NAME} PRIVATE SDL_MAIN_HANDLED)
++endif ()
+@@ -183 +192,5 @@ set(_player_sdl_runtime_target "")
+-if (TARGET SDL3::SDL3-shared)
++if (ANDROID)
++    # Gradle packages SDL3 and libmain directly into the APK. CMake's desktop
++    # staging logic cannot install an alias target from SDL's Android build.
++    set(_player_sdl_runtime_target "")
++elseif (TARGET SDL3::SDL3-shared)
+diff --git a/src/GamePlayer.cpp b/src/GamePlayer.cpp
+index fd85956..35c114c 100644
+--- a/src/GamePlayer.cpp
++++ b/src/GamePlayer.cpp
+@@ -208 +208,3 @@ static void ConfigureSdlVideoDriver()
+-#if defined(__linux__)
++#if defined(__ANDROID__)
++    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "android", SDL_HINT_OVERRIDE);
++#elif defined(__linux__)
+@@ -229 +231,2 @@ CGamePlayer::CGamePlayer()
+-      m_AltF4ShortcutDown(false) {}
++      m_AltF4ShortcutDown(false),
++      m_ExplicitExitRequested(false) {}
+@@ -401 +404,13 @@ bool CGamePlayer::Update()
+-    if (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_QUIT, SDL_EVENT_QUIT) > 0)
++    if (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_QUIT, SDL_EVENT_QUIT) > 0) {
++#if defined(__ANDROID__)
++        if (!m_ExplicitExitRequested)
++        {
++            CLogger::Get().Warn("Android ignored unsolicited SDL_EVENT_QUIT during gameplay.");
++        }
++        else
++        {
++            CLogger::Get().Warn("Runtime exit: SDL_EVENT_QUIT received after explicit game exit.");
++            return false;
++        }
++#else
++        CLogger::Get().Warn("Runtime exit: SDL_EVENT_QUIT received.");
+@@ -402,0 +418,2 @@ bool CGamePlayer::Update()
++#endif
++    }
+@@ -413,0 +431,5 @@ bool CGamePlayer::Update()
++#if defined(__ANDROID__)
++            CLogger::Get().Warn("Android ignored window close request during gameplay.");
++            break;
++#else
++            CLogger::Get().Warn("Runtime exit: SDL window close requested.");
+@@ -414,0 +437 @@ bool CGamePlayer::Update()
++#endif
+@@ -443,0 +467 @@ bool CGamePlayer::Update()
++        CLogger::Get().Warn("Runtime exit: keyboard quit shortcut received.");
+@@ -457,0 +482,6 @@ bool CGamePlayer::Update()
++#if defined(__ANDROID__)
++        // Keep the original behavioral clock authoritative. Resetting the FPS
++        // clock every event-loop pass starves the process cadence on Android.
++        m_TimeManager->ResetChronos(TRUE, FALSE);
++        Render();
++#endif
+@@ -458,0 +489 @@ bool CGamePlayer::Update()
++#if !defined(__ANDROID__)
+@@ -463,0 +495 @@ bool CGamePlayer::Update()
++#endif
+@@ -475 +507,27 @@ void CGamePlayer::Render()
+-    m_RenderContext->Render();
++    CKERROR result = m_RenderContext->Render();
++#if defined(__ANDROID__)
++    static CKDWORD s_AndroidRenderCalls = 0;
++    ++s_AndroidRenderCalls;
++    CKERROR recovery = CK_OK;
++    CKBOOL attemptedRecovery = FALSE;
++    CKRasterizerContext *beforeRecovery = nullptr;
++    CKRasterizerContext *afterRecovery = nullptr;
++    if (result == CKERR_INVALIDRENDERCONTEXT && (s_AndroidRenderCalls % 60) == 1)
++    {
++        attemptedRecovery = TRUE;
++        beforeRecovery = m_RenderContext->GetRasterizerContext();
++        int width = m_Config.width;
++        int height = m_Config.height;
++        if (m_SdlWindow)
++            SDL_GetWindowSizeInPixels(m_SdlWindow, &width, &height);
++        recovery = m_RenderContext->Resize(0, 0, width, height, VX_RESIZE_NOMOVE);
++        afterRecovery = m_RenderContext->GetRasterizerContext();
++        if (recovery == CK_OK)
++            result = m_RenderContext->Render();
++    }
++    if ((s_AndroidRenderCalls % 60) == 0 || attemptedRecovery || recovery != CK_OK)
++        CLogger::Get().Info("Android Render: calls=%u result=%d recovery=%d rasterizerBefore=%p rasterizerAfter=%p driver=%d window=%p",
++                            (unsigned)s_AndroidRenderCalls, (int)result, (int)recovery,
++                            beforeRecovery, afterRecovery, m_RenderContext->GetDriverIndex(),
++                            m_RenderContext->GetWindowHandle());
++#endif
+@@ -536,0 +595,5 @@ static CKERROR LogRedirect(CKUICallbackStruct &cbStruct, void *userData)
++extern "C" void BallanceAndroidLogBgfxFatal(const char *message)
++{
++    CLogger::Get().Error("%s", message ? message : "Android bgfx fatal");
++}
++
+@@ -563,0 +627,5 @@ bool CGamePlayer::InitWindow()
++#if defined(__ANDROID__)
++    // Android needs a visible native surface before bgfx creates its EGL target.
++    SDL_ShowWindow(m_SdlWindow);
++#endif
++
+@@ -1145,0 +1214 @@ int CGamePlayer::ExecutePlayerCommand(InterfaceManager *manager, const TTPlayerCommand &command)
++        CLogger::Get().Warn("Runtime exit: game command EXIT_TO_SYSTEM.");
+@@ -1149,0 +1219 @@ int CGamePlayer::ExecutePlayerCommand(InterfaceManager *manager, const TTPlayerCommand &command)
++        CLogger::Get().Info("Runtime command: EXIT_TO_TITLE.");
+@@ -1494,0 +1565 @@ void CGamePlayer::OnClose()
++    CLogger::Get().Warn("Runtime exit: OnClose queued SDL quit event.");
+@@ -1586 +1657 @@ void CGamePlayer::OnExceptionCMO()
+-    CLogger::Get().Error("Exception in the CMO - Abort");
++    CLogger::Get().Error("Runtime exit: exception in the CMO - abort.");
+@@ -1608,0 +1680,2 @@ void CGamePlayer::OnExitToSystem()
++    m_ExplicitExitRequested = true;
++    CLogger::Get().Warn("Runtime exit: OnExitToSystem invoked.");
+diff --git a/src/GamePlayer.h b/src/GamePlayer.h
+index 3b54c38..a415de0 100644
+--- a/src/GamePlayer.h
++++ b/src/GamePlayer.h
+@@ -135,0 +136 @@ private:
++    bool m_ExplicitExitRequested;
+diff --git a/src/Logger.cpp b/src/Logger.cpp
+index 5e9c2a2..786e233 100644
+--- a/src/Logger.cpp
++++ b/src/Logger.cpp
+@@ -130,0 +131,3 @@ void CLogger::Log(const char *level, const char *fmt, va_list args)
++#if defined(__ANDROID__)
++    clock_gettime(CLOCK_REALTIME, &ts);
++#else
+@@ -131,0 +135 @@ void CLogger::Log(const char *level, const char *fmt, va_list args)
++#endif
+diff --git a/src/Player.cpp b/src/Player.cpp
+index dfadbb8..5d47746 100644
+--- a/src/Player.cpp
++++ b/src/Player.cpp
+@@ -15,0 +16 @@ int main(int argc, char **argv)
++#if !defined(__ANDROID__)
+@@ -16,0 +18 @@ int main(int argc, char **argv)
++#endif
