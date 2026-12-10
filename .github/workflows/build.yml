@@ -33,6 +33,11 @@ jobs:
       - name: Prepare game engine
         run: bash scripts/setup_sources.sh
 
+      - name: Remove unused unverified wrappers
+        run: |
+          rm -f android/gradle/wrapper/gradle-wrapper.jar
+          rm -f native/SDL/android-project/gradle/wrapper/gradle-wrapper.jar
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.12'
@@ -43,7 +48,7 @@ jobs:
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           echo "ndk.dir=$ANDROID_HOME/ndk/27.3.13750724" >> local.properties
           sed -i "/compileSdk 35/a\    ndkVersion '27.3.13750724'" app/build.gradle
-          gradle :app:assembleDebug --no-daemon --max-workers=2
+          gradle :app:assembleDebug --no-daemon --max-workers=2 --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
@@ -51,3 +56,4 @@ jobs:
           name: Ballance-Android
           path: android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
