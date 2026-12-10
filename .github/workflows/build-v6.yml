@@ -1,0 +1,522 @@
+name: Build Ballance V6
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build-v6.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+      - name: Install Android tools
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.3.13750724'
+      - name: Prepare verified Gradle and prebuilt engine
+        run: |
+          rm -f android/gradle/wrapper/gradle-wrapper.jar
+          for lib in main SDL3 c++_shared; do
+            test -s "android/app/src/main/jniLibs/arm64-v8a/lib${lib}.so"
+          done
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.12'
+      - name: Apply V6 controls and opt-in graphics recovery
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          root = Path('android/app/src/main')
+          def change(s, a, b):
+              assert a in s, 'Missing source anchor: ' + a
+              return s.replace(a, b, 1)
+          p = Path('android/app/build.gradle')
+          s = p.read_text()
+          while (m := re.search(r'\bexternalNativeBuild\s*\{', s)):
+              i, depth = m.end(), 1
+              while depth:
+                  depth += (s[i] == '{') - (s[i] == '}')
+                  i += 1
+              s = s[:m.start()] + s[i:]
+          s = change(s, 'compileSdk 35', "compileSdk 35\n    ndkVersion '27.3.13750724'")
+          s = change(s, 'applicationId "com.biocolab.ballance"', 'applicationId "com.biocolab.ballance.v6"')
+          s = change(s, 'versionCode 1', 'versionCode 6')
+          s = change(s, '0.1.0-prototype', '0.6.0-responsive')
+          p.write_text(s)
+          p = root / 'res/values/strings.xml'
+          p.write_text(change(p.read_text(), '>Ballance</string>', '>Ballance V6</string>'))
+          p = root / 'java/com/biocolab/ballance/BallanceActivity.java'
+          s = p.read_text()
+          assert 'prefs.getString(PREF_MOVEMENT_MODE, "analog")' in s
+          s = change(s, 'addTouchControls();\n    }', '''addTouchControls();
+                  hideBarsV2();
+                  if (mSurface != null) {
+                      mSurface.getHolder().addCallback(new android.view.SurfaceHolder.Callback() {
+                          public void surfaceCreated(android.view.SurfaceHolder holder) { noteLifecycleV3("surface created"); }
+                          public void surfaceChanged(android.view.SurfaceHolder holder, int format, int w, int h) { noteLifecycleV3("surface changed " + w + "x" + h); }
+                          public void surfaceDestroyed(android.view.SurfaceHolder holder) {
+                                  surfaceLostV6 = true;
+                                  noteLifecycleV3("surface destroyed");
+                              }
+                      });
+                  }
+                  noteLifecycleV3("onCreate");
+              }''')
+          s = change(s, 'public void addTouchControls() {', 'public void addTouchControls() {\n        clearInputV2();\n        analogStick = null;')
+          s = change(s, 'editableControls.clear();', '''editableControls.clear();
+              touchOverlay.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+              if (android.os.Build.VERSION.SDK_INT >= 30) {
+                  touchOverlay.setOnApplyWindowInsetsListener((v, insets) -> {
+                      android.graphics.Insets safe = insets.getInsetsIgnoringVisibility(
+                          android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+                      v.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+                      return insets;
+                  });
+                  touchOverlay.requestApplyInsets();
+              }''')
+          for a,b in [('dp(160)','dp(142)'),('addDpadControls(dp(170))','addDpadControls(dp(144))'),('dp(75), dp(55)','dp(66), dp(44)'),('dp(140)','dp(104)'),('dp(120)','dp(108)'),('dp(85), dp(85)','dp(72), dp(72)')]:
+              assert a in s, a
+              s = s.replace(a,b)
+          s = change(s, 'touchOverlay.addView(btnDiag, diagParams);', '''touchOverlay.addView(btnDiag, diagParams);
+              addTopV2("ENTER", KeyEvent.KEYCODE_ENTER, 66, 66);
+              addTopV2("Q", KeyEvent.KEYCODE_Q, 138, 42);
+              Button fine = createRectControlButton("SPEED", KeyEvent.KEYCODE_UNKNOWN, "#66304754", "#886C9FD1");
+              fine.setOnTouchListener(null);
+              fine.setOnClickListener(v -> showResponseSettingsV5());
+              FrameLayout.LayoutParams fp = new FrameLayout.LayoutParams(dp(84), dp(42));
+              fp.gravity = Gravity.TOP | Gravity.LEFT;
+              fp.leftMargin = dp(186); fp.topMargin = dp(16);
+              touchOverlay.addView(fine, fp);''')
+          s = s.replace('Button btn = new Button(this);', 'Button btn = new Button(this);\n        btn.setFocusable(false);\n        btn.setMinWidth(0); btn.setMinimumWidth(0);\n        btn.setPadding(0, 0, 0, 0);')
+          start = s.index('private void addDpadButton(')
+          end = s.index('private Button createCameraButton(', start)
+          s = s[:start] + s[start:end].replace('sendVirtualKey(', 'sendMovementV2(') + s[end:]
+          s = change(s, 'sendModifiedTap(KeyEvent.KEYCODE_SHIFT_LEFT, arrowKeyCode);', 'sendModifiedTap(KeyEvent.KEYCODE_SHIFT_LEFT, arrowKeyCode);')
+          start = s.index('    public void sendVirtualKey(')
+          end = s.index('    public int dp(', start)
+          s = s[:start] + '''    private final android.os.Handler inputV2 = new android.os.Handler(Looper.getMainLooper());
+              private final java.util.Set<Integer> pressedV2 = new java.util.HashSet<>();
+              private final java.util.Map<Integer, Runnable> movesV2 = new java.util.HashMap<>();
+              private int responseProfileV5() {
+                  return prefs == null ? 1 : Math.max(0, Math.min(2, prefs.getInt("response_profile_v5", 1)));
+              }
+              private void showResponseSettingsV5() {
+                  clearInputV2();
+                  new AlertDialog.Builder(this)
+                      .setTitle("Joystick response")
+                      .setSingleChoiceItems(new String[]{"Gentle", "Balanced (recommended)", "Fast"}, responseProfileV5(), (dialog, which) -> {
+                          clearInputV2();
+                          prefs.edit().putInt("response_profile_v5", which).apply();
+                          dialog.dismiss();
+                      })
+                      .setNegativeButton("Cancel", null).show();
+              }
+              public void sendVirtualKey(int key, int action) {
+                  if (mBrokenLibraries || mSDLThread == null) return;
+                  if (action == KeyEvent.ACTION_DOWN) {
+                      if (pressedV2.add(key)) onNativeKeyDown(key);
+                  } else if (pressedV2.remove(key)) onNativeKeyUp(key);
+              }
+              public void sendMovementV2(int key, int action) {
+                  if (action == KeyEvent.ACTION_UP) {
+                      Runnable r = movesV2.remove(key);
+                      if (r != null) inputV2.removeCallbacks(r);
+                      sendVirtualKey(key, action); return;
+                  }
+                  if (responseProfileV5() != 0) { sendVirtualKey(key, action); return; }
+                  if (movesV2.containsKey(key)) return;
+                  Runnable pulse = new Runnable() {
+                      public void run() {
+                          if (movesV2.get(key) != this) return;
+                          boolean down = !pressedV2.contains(key);
+                          sendVirtualKey(key, down ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP);
+                          inputV2.postDelayed(this, down ? 100 : 40);
+                      }
+                  };
+                  movesV2.put(key, pulse); pulse.run();
+              }
+              private final java.util.Map<Integer, Float> analogPowerV3 = new java.util.HashMap<>();
+              private boolean cameraInProgressV6 = false;
+              private final int[] directionKeysV6 = {KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+                                                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT};
+              public void setAnalogVectorV6(float up, float down, float left, float right) {
+                  float[] power = {up, down, left, right};
+                  // Release all obsolete directions before pressing any new ones.
+                  for (int i = 0; i < 4; i++) if (power[i] <= 0f) setAnalogMovementV3(directionKeysV6[i], 0f);
+                  for (int i = 0; i < 4; i++) if (power[i] > 0f) setAnalogMovementV3(directionKeysV6[i], power[i]);
+              }
+              // Pulse keyboard input; this does not change native physics or frame rate.
+              private float continuousAtV5(int profile) {
+                  return profile == 0 ? 0.99f : (profile == 2 ? 0.80f : 0.94f);
+              }
+              private float dutyV5(float power, int profile) {
+                  float t = Math.max(0f, Math.min(1f, power / continuousAtV5(profile)));
+                  float low = profile == 0 ? 0.28f : (profile == 2 ? 0.52f : 0.37f);
+                  float high = profile == 0 ? 0.85f : (profile == 2 ? 0.90f : 0.88f);
+                  return low + (high - low) * t;
+              }
+              public void setAnalogMovementV3(int key, float power) {
+                  if (power <= 0f) {
+                      analogPowerV3.remove(key);
+                      if (!cameraInProgressV6) sendMovementV2(key, KeyEvent.ACTION_UP);
+                      return;
+                  }
+                  float strength = Math.min(1f, power);
+                  analogPowerV3.put(key, strength);
+                  if (cameraInProgressV6) return;
+                  if (strength >= continuousAtV5(responseProfileV5())) {
+                      Runnable pending = movesV2.remove(key);
+                      if (pending != null) inputV2.removeCallbacks(pending);
+                      sendVirtualKey(key, KeyEvent.ACTION_DOWN);
+                      return;
+                  }
+                  if (movesV2.containsKey(key)) return;
+                  Runnable pulse = new Runnable() {
+                      public void run() {
+                          if (movesV2.get(key) != this) return;
+                          Float raw = analogPowerV3.get(key);
+                          if (raw == null) { movesV2.remove(key); sendVirtualKey(key, KeyEvent.ACTION_UP); return; }
+                          int profile = responseProfileV5();
+                          if (raw >= continuousAtV5(profile)) {
+                              movesV2.remove(key);
+                              sendVirtualKey(key, KeyEvent.ACTION_DOWN);
+                              return;
+                          }
+                          int period = 150;
+                          int on = Math.max(40, Math.min(period - 22, Math.round(period * dutyV5(raw, profile))));
+                          boolean down = !pressedV2.contains(key);
+                          sendVirtualKey(key, down ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP);
+                          inputV2.postDelayed(this, down ? on : period - on);
+                      }
+                  };
+                  // Start every newly active direction with a full ON interval, even
+                  // when transitioning from a continuously held key to pulsed input.
+                  movesV2.put(key, pulse);
+                  sendVirtualKey(key, KeyEvent.ACTION_DOWN);
+                  int on = Math.max(40, Math.min(128, Math.round(150 * dutyV5(strength, responseProfileV5()))));
+                  inputV2.postDelayed(pulse, on);
+              }
+              public void sendModifiedTap(int modifier, int key) {
+                  if (cameraInProgressV6) return;
+                  cameraInProgressV6 = true;
+                  for (int direction : directionKeysV6) {
+                      Runnable pending = movesV2.remove(direction);
+                      if (pending != null) inputV2.removeCallbacks(pending);
+                      sendVirtualKey(direction, KeyEvent.ACTION_UP);
+                  }
+                  sendVirtualKey(modifier, KeyEvent.ACTION_DOWN);
+                  sendVirtualKey(key, KeyEvent.ACTION_DOWN);
+                  inputV2.postDelayed(() -> {
+                      sendVirtualKey(key, KeyEvent.ACTION_UP);
+                      sendVirtualKey(modifier, KeyEvent.ACTION_UP);
+                      cameraInProgressV6 = false;
+                      for (java.util.Map.Entry<Integer, Float> entry : new java.util.HashMap<>(analogPowerV3).entrySet())
+                          setAnalogMovementV3(entry.getKey(), entry.getValue());
+                  }, 140);
+              }
+              private void addTopV2(String label, int key, int x, int w) {
+                  Button b = createRectControlButton(label, key, "#66304754", "#886C9FD1");
+                  b.setOnTouchListener((v,e) -> {
+                      if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                          if (!pressedV2.contains(key)) {
+                              sendVirtualKey(key, KeyEvent.ACTION_DOWN);
+                              inputV2.postDelayed(() -> sendVirtualKey(key, KeyEvent.ACTION_UP), 180);
+                          }
+                      }
+                      return true;
+                  });
+                  FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(w), dp(42));
+                  lp.gravity = Gravity.TOP | Gravity.LEFT;
+                  lp.leftMargin = dp(x); lp.topMargin = dp(16);
+                  touchOverlay.addView(b, lp);
+              }
+              private void clearInputV2() {
+                  inputV2.removeCallbacksAndMessages(null);
+                  movesV2.clear();
+                  cameraInProgressV6 = false;
+                  analogPowerV3.clear();
+                  if (analogStick != null) { analogStick.resetStick(); analogStick.invalidate(); }
+                  for (int key : new java.util.HashSet<>(pressedV2)) sendVirtualKey(key, KeyEvent.ACTION_UP);
+                  pressedV2.clear();
+              }
+              private void hideBarsV2() {
+                  if (android.os.Build.VERSION.SDK_INT >= 30) {
+                      android.view.WindowInsetsController c = getWindow().getInsetsController();
+                      if (c != null) {
+                          c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                          c.hide(android.view.WindowInsets.Type.systemBars());
+                      }
+                  }
+              }
+              @Override protected void onPause() { clearInputV2(); super.onPause(); }
+              @Override protected void onResume() { super.onResume(); if (touchOverlay != null) hideBarsV2(); }
+              @Override public void onWindowFocusChanged(boolean focused) {
+                  if (!focused && touchOverlay != null) { noteLifecycleV3("focus lost"); clearInputV2(); }
+                  super.onWindowFocusChanged(focused);
+                  if (focused && touchOverlay != null) hideBarsV2();
+              }
+          ''' + s[end:]
+          s = change(s, 'Log.i(TAG, "Starting Ballanced Runtime");', '''Log.i(TAG, "Starting Ballanced Runtime");
+              nativeSetenv("SDL_ANDROID_BLOCK_ON_PAUSE", prefs.getBoolean("resume_compat_v3", false) ? "0" : "1");''')
+          s = change(s, '"View Player Log"', '''"View Player Log",
+                          "Resume compatibility: " + (prefs.getBoolean("resume_compat_v3", false) ? "ON" : "OFF"),
+                          "Joystick response",
+                          "Restart game / recover graphics"''')
+          s = change(s, 'case 3:\n                            showDiagnosticsDialog();\n                            break;', '''case 3:
+                              showDiagnosticsDialog();
+                              break;
+                          case 4:
+                              boolean enable = !prefs.getBoolean("resume_compat_v3", false);
+                              new AlertDialog.Builder(this)
+                                  .setTitle("Experimental resume mode")
+                                  .setMessage(enable ? "Try non-blocking SDL pause. The game may keep running in the background. Pause with ESC before leaving. Close and reopen the app to apply." : "Restore normal SDL pause. Close and reopen the app to apply.")
+                                  .setPositiveButton("Apply", (d, w) -> prefs.edit().putBoolean("resume_compat_v3", enable).apply())
+                                  .setNegativeButton("Cancel", null).show();
+                              break;
+                          case 5:
+                              showResponseSettingsV5();
+                              break;
+                          case 6:
+                              offerGraphicsRestartV6();
+                              break;''')
+          s = change(s, '@Override protected void onResume() { super.onResume(); if (touchOverlay != null) hideBarsV2(); }', '''private final StringBuilder lifecycleV3 = new StringBuilder();
+              private final android.os.Handler recoveryHandlerV6 = new android.os.Handler(Looper.getMainLooper());
+              private boolean surfaceLostV6 = false;
+              private boolean recoveryOfferedV6 = false;
+              private long logBeforePauseV6 = 0;
+              private int recoveryChecksV6 = 0;
+              private final Runnable checkGraphicsV6 = new Runnable() {
+                  public void run() {
+                      if (!surfaceLostV6 || recoveryOfferedV6 || isFinishing() || !hasWindowFocus()) return;
+                      boolean failed = false;
+                      if (logFile != null && logFile.isFile()) {
+                          try (java.io.RandomAccessFile reader = new java.io.RandomAccessFile(logFile, "r")) {
+                              long size = reader.length();
+                              long begin = size >= logBeforePauseV6 ? logBeforePauseV6 : 0;
+                              begin = Math.max(begin, size - 65536L);
+                              reader.seek(begin);
+                              byte[] bytes = new byte[(int)(size - begin)];
+                              reader.readFully(bytes);
+                              String tail = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+                              failed = tail.contains("GL_OUT_OF_MEMORY") ||
+                                  (tail.contains("Android Render stage failed: DrawScene") && tail.contains("result=-18"));
+                          } catch (java.io.IOException e) {
+                              Log.w(TAG, "Recovery log check failed", e);
+                          }
+                      }
+                      if (failed) {
+                          recoveryOfferedV6 = true;
+                          surfaceLostV6 = false;
+                          noteLifecycleV3("V6 graphics failure detected");
+                          offerGraphicsRestartV6();
+                      } else if (++recoveryChecksV6 < 12) {
+                          recoveryHandlerV6.postDelayed(this, 650);
+                      } else surfaceLostV6 = false;
+                  }
+              };
+              private void scheduleGraphicsCheckV6() {
+                  if (!surfaceLostV6 || recoveryOfferedV6 || !hasWindowFocus()) return;
+                  recoveryHandlerV6.removeCallbacks(checkGraphicsV6);
+                  recoveryChecksV6 = 0;
+                  recoveryHandlerV6.postDelayed(checkGraphicsV6, 650);
+              }
+              private void offerGraphicsRestartV6() {
+                  clearInputV2();
+                  new AlertDialog.Builder(this)
+                      .setTitle("Recover graphics")
+                      .setMessage("Restart the game engine to restore graphics. Saved files stay on your device, but your current unsaved level progress may be lost.")
+                      .setPositiveButton("Restart game", (d, w) -> {
+                          Intent recovery = new Intent(this, RecoveryActivityV6.class);
+                          recovery.putExtra("game_pid", android.os.Process.myPid());
+                          recovery.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                          startActivity(recovery);
+                      })
+                      .setNegativeButton("Later", null).show();
+              }
+              private void noteLifecycleV3(String event) {
+                  if (lifecycleV3.length() > 10000) lifecycleV3.delete(0, 3000);
+                  lifecycleV3.append(android.os.SystemClock.uptimeMillis()).append(" ").append(event)
+                      .append(" state=").append(mCurrentNativeState).append(" next=").append(mNextNativeState)
+                      .append(" resumed=").append(mIsResumedCalled).append(" focus=").append(mHasFocus)
+                      .append(" thread=").append(mSDLThread == null ? "none" : mSDLThread.getState())
+                      .append(" surface=").append(mSurface != null && mSurface.getHolder().getSurface().isValid()).append("\\n");
+              }
+              private void restoreFocusV3() {
+                  if (touchOverlay == null || mBrokenLibraries || !hasWindowFocus()) return;
+                  hideBarsV2();
+                  if (mSurface != null && mSurface.getHolder().getSurface().isValid()) {
+                      mSurface.requestFocus();
+                      // Let SDLActivity and SDLSurface perform their normal state transitions.
+                      // Forcing a second transition here cannot restore bgfx native resources.
+                  }
+                  noteLifecycleV3("restore focus");
+                  scheduleGraphicsCheckV6();
+              }
+              @Override protected void onStart() {
+                  super.onStart();
+                  if (touchOverlay != null) noteLifecycleV3("onStart");
+              }
+              @Override protected void onStop() {
+                  if (touchOverlay != null) noteLifecycleV3("onStop before");
+                  super.onStop();
+                  if (touchOverlay != null) noteLifecycleV3("onStop after");
+              }
+              @Override protected void onResume() {
+                  super.onResume();
+                  if (touchOverlay != null) {
+                      noteLifecycleV3("onResume");
+                      touchOverlay.post(this::restoreFocusV3);
+                      touchOverlay.postDelayed(this::restoreFocusV3, 350);
+                  }
+              }''')
+          s = change(s, '@Override protected void onPause() { clearInputV2(); super.onPause(); }', '@Override protected void onPause() {\n        clearInputV2();\n        recoveryHandlerV6.removeCallbacks(checkGraphicsV6);\n        if (!surfaceLostV6) {\n            logBeforePauseV6 = logFile != null && logFile.isFile() ? logFile.length() : 0;\n            recoveryOfferedV6 = false;\n        }\n        noteLifecycleV3("onPause"); super.onPause();\n    }')
+          s = change(s, 'if (focused && touchOverlay != null) hideBarsV2();', 'if (focused && touchOverlay != null) { noteLifecycleV3("focus gained"); touchOverlay.post(this::restoreFocusV3); }')
+          s = change(s, 'tv.setText(readRuntimeExitDiagnostics());', 'tv.setText("Lifecycle V3:\\n" + lifecycleV3 + "\\n" + readRuntimeExitDiagnostics());')
+          s = change(s, '"Lifecycle V3:', '"Lifecycle V6:')
+          s = change(s, '.setTitle("Diagnostics & Logs")\n                .setView(tv)\n                .setPositiveButton("Close", null)', '''.setTitle("Diagnostics & Logs")
+                          .setView(makeDiagnosticScrollV4(tv))
+                          .setNeutralButton("Copy", (dialog, which) -> {
+                              android.content.ClipboardManager clipboard = (android.content.ClipboardManager)getSystemService(Context.CLIPBOARD_SERVICE);
+                              if (clipboard != null) clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Ballance V6 diagnostics", tv.getText()));
+                          })
+                          .setPositiveButton("Close", null)''')
+          s = change(s, '    private void showDiagnosticsDialog() {', '''    private android.widget.ScrollView makeDiagnosticScrollV4(TextView tv) {
+                  android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+                  tv.setTextIsSelectable(true);
+                  scroll.addView(tv);
+                  return scroll;
+              }
+              private void showDiagnosticsDialog() {''')
+          p.write_text(s)
+          p = root / 'java/com/biocolab/ballance/AnalogStickView.java'
+          s = change(p.read_text(), 'deadZone = 0.15f', 'deadZone = 0.17f')
+          start = s.index('    @Override\n    public boolean onTouchEvent(')
+          s = s[:start] + '''    private int activePointerV3 = -1;
+              private boolean radialActiveV6 = false;
+              private boolean horizontalActiveV6 = false;
+              private boolean verticalActiveV6 = false;
+              @Override public boolean onTouchEvent(MotionEvent event) {
+                  int action = event.getActionMasked();
+                  if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_UP ||
+                      (action == MotionEvent.ACTION_POINTER_UP && event.getPointerId(event.getActionIndex()) == activePointerV3)) {
+                      resetStick(); invalidate(); return true;
+                  }
+                  if (action == MotionEvent.ACTION_DOWN) {
+                      activePointerV3 = event.getPointerId(event.getActionIndex());
+                      if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                  }
+                  if (action != MotionEvent.ACTION_DOWN && action != MotionEvent.ACTION_MOVE) return true;
+                  int index = event.findPointerIndex(activePointerV3);
+                  if (index < 0 || radius <= 0f) { resetStick(); invalidate(); return true; }
+                  float dx = event.getX(index) - centerX;
+                  float dy = event.getY(index) - centerY;
+                  float distance = (float)Math.hypot(dx, dy);
+                  if (distance > radius) { dx *= radius / distance; dy *= radius / distance; }
+                  knobX = centerX + dx; knobY = centerY + dy;
+                  normalizedX = Math.max(-1f, Math.min(1f, dx / radius * sensitivity));
+                  normalizedY = Math.max(-1f, Math.min(1f, dy / radius * sensitivity));
+                  updateDirectionalKeys(); invalidate(); return true;
+              }
+              public void resetStick() {
+                  activePointerV3 = -1;
+                  knobX = centerX; knobY = centerY;
+                  normalizedX = 0f; normalizedY = 0f;
+                  updateDirectionalKeys();
+                  if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+              }
+              private float strengthV3(float value) {
+                  // Small hysteresis prevents repeated loss of a direction at the boundary.
+                  radialActiveV6 = value > (radialActiveV6 ? 0.14f : deadZone);
+                  if (!radialActiveV6) return 0f;
+                  float t = Math.max(0f, Math.min(1f, (value - deadZone) / (1f - deadZone)));
+                  return 0.10f + 0.90f * t;
+              }
+              private void updateDirectionalKeys() {
+                  float x = normalizedX, y = normalizedY;
+                  float magnitude = Math.min(1f, (float)Math.hypot(x, y));
+                  float power = strengthV3(magnitude);
+                  // Keep the V5 activation threshold, with a small release hysteresis.
+                  float ax = Math.abs(x), ay = Math.abs(y);
+                  horizontalActiveV6 = power > 0f && ax > 0f && ax >= ay * (horizontalActiveV6 ? 0.34f : 0.42f);
+                  verticalActiveV6 = power > 0f && ay > 0f && ay >= ax * (verticalActiveV6 ? 0.34f : 0.42f);
+                  if (!horizontalActiveV6) x = 0f;
+                  if (!verticalActiveV6) y = 0f;
+                  float length = (float)Math.hypot(x, y);
+                  float px = length > 0f ? power * Math.abs(x) / length : 0f;
+                  float py = length > 0f ? power * Math.abs(y) / length : 0f;
+                  activity.setAnalogVectorV6(y < 0f ? py : 0f, y > 0f ? py : 0f,
+                                            x < 0f ? px : 0f, x > 0f ? px : 0f);
+              }
+          }
+          '''
+          p.write_text(s)
+          p = root / 'AndroidManifest.xml'
+          s = p.read_text()
+          s = change(s, '</application>', '''<activity android:name=".RecoveryActivityV6"
+                  android:exported="false" android:process=":recovery"
+                  android:taskAffinity="${applicationId}.recovery"
+                  android:excludeFromRecents="true" android:screenOrientation="sensorLandscape" />
+              </application>''')
+          p.write_text(s)
+          p = root / 'java/com/biocolab/ballance/RecoveryActivityV6.java'
+          p.write_text('''package com.biocolab.ballance;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.os.Process;
+          import android.widget.TextView;
+          public class RecoveryActivityV6 extends Activity {
+              @Override protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  TextView text = new TextView(this);
+                  text.setText("Restarting Ballance...");
+                  text.setGravity(android.view.Gravity.CENTER);
+                  setContentView(text);
+                  int pid = getIntent().getIntExtra("game_pid", -1);
+                  if (pid > 0 && pid != Process.myPid()) Process.killProcess(pid);
+                  new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                      Intent launch = new Intent(this, BallanceActivity.class);
+                      launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+                      startActivity(launch);
+                      finishAndRemoveTask();
+                  }, 800);
+              }
+          }
+          ''')
+          p = root / 'java/org/libsdl/app/SDLSurface.java'
+          s = change(p.read_text(), 'super(context);', '''super(context);
+              if (Build.VERSION.SDK_INT >= 34) {
+                  setSurfaceLifecycle(SurfaceView.SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT);
+              }''')
+          p.write_text(s)
+          print('V6 patch applied successfully')
+          PY
+      - name: Build APK
+        working-directory: android
+        run: |
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          gradle :app:assembleDebug --no-daemon --max-workers=2
+      - name: Verify APK
+        run: |
+          APK=android/app/build/outputs/apk/debug/app-debug.apk
+          test -s "$APK"
+          unzip -tq "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | grep "com.biocolab.ballance.v6"
+          for lib in main SDL3 c++_shared; do
+            unzip -l "$APK" | grep -F "lib/arm64-v8a/lib${lib}.so"
+          done
+          cp "$APK" Ballance-V6.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ballance-V6
+          path: Ballance-V6.apk
+          if-no-files-found: error
