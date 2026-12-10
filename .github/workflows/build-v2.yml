@@ -1,0 +1,201 @@
+name: Build Ballance V2
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build-v2.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+      - name: Install Android tools
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.3.13750724'
+      - name: Prepare verified Gradle and prebuilt engine
+        run: |
+          rm -f android/gradle/wrapper/gradle-wrapper.jar
+          for lib in main SDL3 c++_shared; do
+            test -s "android/app/src/main/jniLibs/arm64-v8a/lib${lib}.so"
+          done
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.12'
+      - name: Apply V2 controls and resume patch
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          root = Path('android/app/src/main')
+          def change(s, a, b):
+              assert a in s, 'Missing source anchor: ' + a
+              return s.replace(a, b, 1)
+          p = Path('android/app/build.gradle')
+          s = p.read_text()
+          while (m := re.search(r'\bexternalNativeBuild\s*\{', s)):
+              i, depth = m.end(), 1
+              while depth:
+                  depth += (s[i] == '{') - (s[i] == '}')
+                  i += 1
+              s = s[:m.start()] + s[i:]
+          s = change(s, 'compileSdk 35', "compileSdk 35\n    ndkVersion '27.3.13750724'")
+          s = change(s, 'applicationId "com.biocolab.ballance"', 'applicationId "com.biocolab.ballance.v2"')
+          s = change(s, 'versionCode 1', 'versionCode 2')
+          s = change(s, '0.1.0-prototype', '0.2.0-controls')
+          p.write_text(s)
+          p = root / 'res/values/strings.xml'
+          p.write_text(change(p.read_text(), '>Ballance</string>', '>Ballance V2</string>'))
+          p = root / 'java/com/biocolab/ballance/BallanceActivity.java'
+          s = p.read_text()
+          s = change(s, 'prefs.getString(PREF_MOVEMENT_MODE, "analog")', 'prefs.getString(PREF_MOVEMENT_MODE, "dpad")')
+          s = change(s, 'addTouchControls();\n    }', 'addTouchControls();\n        hideBarsV2();\n    }')
+          s = change(s, 'public void addTouchControls() {', 'public void addTouchControls() {\n        clearInputV2();\n        analogStick = null;')
+          s = change(s, 'editableControls.clear();', '''editableControls.clear();
+              touchOverlay.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+              if (android.os.Build.VERSION.SDK_INT >= 30) {
+                  touchOverlay.setOnApplyWindowInsetsListener((v, insets) -> {
+                      android.graphics.Insets safe = insets.getInsetsIgnoringVisibility(
+                          android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+                      v.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+                      return insets;
+                  });
+                  touchOverlay.requestApplyInsets();
+              }''')
+          for a,b in [('dp(160)','dp(132)'),('addDpadControls(dp(170))','addDpadControls(dp(144))'),('dp(75), dp(55)','dp(66), dp(44)'),('dp(140)','dp(104)'),('dp(120)','dp(108)'),('dp(85), dp(85)','dp(72), dp(72)')]:
+              assert a in s, a
+              s = s.replace(a,b)
+          s = change(s, 'touchOverlay.addView(btnDiag, diagParams);', '''touchOverlay.addView(btnDiag, diagParams);
+              addTopV2("ENTER", KeyEvent.KEYCODE_ENTER, 66, 66);
+              addTopV2("Q", KeyEvent.KEYCODE_Q, 138, 42);
+              Button fine = createRectControlButton(fineV2 ? "FINE ON" : "FINE OFF", KeyEvent.KEYCODE_UNKNOWN, "#66304754", "#886C9FD1");
+              fine.setOnTouchListener(null);
+              fine.setOnClickListener(v -> {
+                  clearInputV2(); fineV2 = !fineV2;
+                  fine.setText(fineV2 ? "FINE ON" : "FINE OFF");
+              });
+              FrameLayout.LayoutParams fp = new FrameLayout.LayoutParams(dp(84), dp(42));
+              fp.gravity = Gravity.TOP | Gravity.LEFT;
+              fp.leftMargin = dp(186); fp.topMargin = dp(16);
+              touchOverlay.addView(fine, fp);''')
+          s = s.replace('Button btn = new Button(this);', 'Button btn = new Button(this);\n        btn.setFocusable(false);\n        btn.setMinWidth(0); btn.setMinimumWidth(0);\n        btn.setPadding(0, 0, 0, 0);')
+          start = s.index('private void addDpadButton(')
+          end = s.index('private Button createCameraButton(', start)
+          s = s[:start] + s[start:end].replace('sendVirtualKey(', 'sendMovementV2(') + s[end:]
+          s = change(s, 'sendModifiedTap(KeyEvent.KEYCODE_SHIFT_LEFT, arrowKeyCode);', 'clearInputV2();\n                sendModifiedTap(KeyEvent.KEYCODE_SHIFT_LEFT, arrowKeyCode);')
+          start = s.index('    public void sendVirtualKey(')
+          end = s.index('    public int dp(', start)
+          s = s[:start] + '''    private final android.os.Handler inputV2 = new android.os.Handler(Looper.getMainLooper());
+              private final java.util.Set<Integer> pressedV2 = new java.util.HashSet<>();
+              private final java.util.Map<Integer, Runnable> movesV2 = new java.util.HashMap<>();
+              private boolean fineV2 = false;
+              public void sendVirtualKey(int key, int action) {
+                  if (mBrokenLibraries || mSDLThread == null) return;
+                  if (action == KeyEvent.ACTION_DOWN) {
+                      if (pressedV2.add(key)) onNativeKeyDown(key);
+                  } else if (pressedV2.remove(key)) onNativeKeyUp(key);
+              }
+              public void sendMovementV2(int key, int action) {
+                  if (action == KeyEvent.ACTION_UP) {
+                      Runnable r = movesV2.remove(key);
+                      if (r != null) inputV2.removeCallbacks(r);
+                      sendVirtualKey(key, action); return;
+                  }
+                  if (!fineV2) { sendVirtualKey(key, action); return; }
+                  if (movesV2.containsKey(key)) return;
+                  Runnable pulse = new Runnable() {
+                      public void run() {
+                          if (movesV2.get(key) != this) return;
+                          boolean down = !pressedV2.contains(key);
+                          sendVirtualKey(key, down ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP);
+                          inputV2.postDelayed(this, down ? 90 : 110);
+                      }
+                  };
+                  movesV2.put(key, pulse); pulse.run();
+              }
+              public void sendModifiedTap(int modifier, int key) {
+                  sendVirtualKey(modifier, KeyEvent.ACTION_DOWN);
+                  sendVirtualKey(key, KeyEvent.ACTION_DOWN);
+                  inputV2.postDelayed(() -> {
+                      sendVirtualKey(key, KeyEvent.ACTION_UP);
+                      sendVirtualKey(modifier, KeyEvent.ACTION_UP);
+                  }, 140);
+              }
+              private void addTopV2(String label, int key, int x, int w) {
+                  Button b = createRectControlButton(label, key, "#66304754", "#886C9FD1");
+                  b.setOnTouchListener((v,e) -> {
+                      if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                          if (!pressedV2.contains(key)) {
+                              sendVirtualKey(key, KeyEvent.ACTION_DOWN);
+                              inputV2.postDelayed(() -> sendVirtualKey(key, KeyEvent.ACTION_UP), 180);
+                          }
+                      }
+                      return true;
+                  });
+                  FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(w), dp(42));
+                  lp.gravity = Gravity.TOP | Gravity.LEFT;
+                  lp.leftMargin = dp(x); lp.topMargin = dp(16);
+                  touchOverlay.addView(b, lp);
+              }
+              private void clearInputV2() {
+                  inputV2.removeCallbacksAndMessages(null);
+                  movesV2.clear();
+                  if (analogStick != null) { analogStick.resetStick(); analogStick.invalidate(); }
+                  for (int key : new java.util.HashSet<>(pressedV2)) sendVirtualKey(key, KeyEvent.ACTION_UP);
+                  pressedV2.clear();
+              }
+              private void hideBarsV2() {
+                  if (android.os.Build.VERSION.SDK_INT >= 30) {
+                      android.view.WindowInsetsController c = getWindow().getInsetsController();
+                      if (c != null) {
+                          c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                          c.hide(android.view.WindowInsets.Type.systemBars());
+                      }
+                  }
+              }
+              @Override protected void onPause() { clearInputV2(); super.onPause(); }
+              @Override protected void onResume() { super.onResume(); if (touchOverlay != null) hideBarsV2(); }
+              @Override public void onWindowFocusChanged(boolean focused) {
+                  if (!focused && touchOverlay != null) clearInputV2();
+                  super.onWindowFocusChanged(focused);
+                  if (focused && touchOverlay != null) hideBarsV2();
+              }
+          ''' + s[end:]
+          p.write_text(s)
+          p = root / 'java/com/biocolab/ballance/AnalogStickView.java'
+          s = change(p.read_text(), 'deadZone = 0.15f', 'deadZone = 0.27f')
+          p.write_text(s.replace('activity.sendVirtualKey(', 'activity.sendMovementV2('))
+          p = root / 'java/org/libsdl/app/SDLSurface.java'
+          s = change(p.read_text(), 'super(context);', '''super(context);
+              if (Build.VERSION.SDK_INT >= 34) {
+                  setSurfaceLifecycle(SurfaceView.SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT);
+              }''')
+          p.write_text(s)
+          print('V2 patch applied successfully')
+          PY
+      - name: Build APK
+        working-directory: android
+        run: |
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          gradle :app:assembleDebug --no-daemon --max-workers=2
+      - name: Verify APK
+        run: |
+          APK=android/app/build/outputs/apk/debug/app-debug.apk
+          test -s "$APK"
+          unzip -tq "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | grep "com.biocolab.ballance.v2"
+          for lib in main SDL3 c++_shared; do
+            unzip -l "$APK" | grep -F "lib/arm64-v8a/lib${lib}.so"
+          done
+          cp "$APK" Ballance-V2.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ballance-V2
+          path: Ballance-V2.apk
+          if-no-files-found: error
