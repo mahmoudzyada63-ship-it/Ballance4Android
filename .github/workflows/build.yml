@@ -23,35 +23,75 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
-        with:
-          cmdline-tools-version: 12266719
 
       - name: Install Android tools
         run: |
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.3.13750724" "cmake;3.31.6"
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.3.13750724"
 
-      - name: Prepare game engine
-        run: bash scripts/setup_sources.sh
+      - name: Check prebuilt game engine
+        run: |
+          cd android/app/src/main/jniLibs/arm64-v8a
+          ls -lh
+          test -s libmain.so
+          test -s libSDL3.so
+          test -s libc++_shared.so
+          file *.so
 
-      - name: Remove unused unverified wrappers
+      - name: Prepare Gradle
         run: |
           rm -f android/gradle/wrapper/gradle-wrapper.jar
-          rm -f native/SDL/android-project/gradle/wrapper/gradle-wrapper.jar
 
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.12'
 
+      - name: Use prebuilt native engine
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          p = Path("android/app/build.gradle")
+          s = p.read_text()
+
+          while True:
+              m = re.search(r'\bexternalNativeBuild\s*\{', s)
+              if not m:
+                  break
+              i = m.end()
+              depth = 1
+              while depth:
+                  if s[i] == '{':
+                      depth += 1
+                  elif s[i] == '}':
+                      depth -= 1
+                  i += 1
+              s = s[:m.start()] + s[i:]
+
+          s = s.replace(
+              "compileSdk 35",
+              "compileSdk 35\n    ndkVersion '27.3.13750724'"
+          )
+
+          p.write_text(s)
+          print(s)
+          PY
+
       - name: Build APK
         working-directory: android
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
-          echo "ndk.dir=$ANDROID_HOME/ndk/27.3.13750724" >> local.properties
-          echo "cmake.dir=$ANDROID_HOME/cmake/3.31.6" >> local.properties
-          sed -i "/compileSdk 35/a\    ndkVersion '27.3.13750724'" app/build.gradle
-          sed -i "s/3\.22\.1+/3.31.6/g" app/build.gradle
-          "$ANDROID_HOME/cmake/3.31.6/bin/cmake" --version
           gradle :app:assembleDebug --no-daemon --max-workers=2
+
+      - name: Verify APK
+        run: |
+          APK=android/app/build/outputs/apk/debug/app-debug.apk
+          test -s "$APK"
+          unzip -t "$APK"
+          unzip -l "$APK" | grep 'lib/arm64-v8a/libmain.so'
+          unzip -l "$APK" | grep 'lib/arm64-v8a/libSDL3.so'
+          unzip -l "$APK" | grep 'lib/arm64-v8a/libc++_shared.so'
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$APK"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
@@ -59,4 +99,3 @@ jobs:
           name: Ballance-Android
           path: android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-
